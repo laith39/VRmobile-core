@@ -1,0 +1,467 @@
+name: Build APK
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Prepare
+        run: |
+          mkdir -p www
+          cat > www/index.html <<'HTML_EOF'
+          <!DOCTYPE html>
+          <html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>نظارة AR</title>
+          <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+          <style>
+          *{box-sizing:border-box}
+          html,body{height:100%;margin:0;background:#0b0f14;color:#fff;font-family:system-ui,-apple-system,"Segoe UI",Tahoma,sans-serif;overflow:hidden;touch-action:none;user-select:none}
+          #cam{position:fixed;inset:0;width:100%;height:100%;object-fit:cover;background:linear-gradient(160deg,#1c2b3a,#0b0f14)}
+          #world,#hc{position:fixed;inset:0;width:100%;height:100%}#hc{pointer-events:none}
+          .win{position:absolute;display:none;width:230px;border-radius:30px;overflow:hidden;background:linear-gradient(145deg,rgba(255,255,255,.27),rgba(255,255,255,.06));border:1px solid rgba(255,255,255,.4);backdrop-filter:blur(22px) saturate(1.8);-webkit-backdrop-filter:blur(22px) saturate(1.8);box-shadow:inset 0 1px 1px rgba(255,255,255,.6),inset 0 -14px 26px rgba(255,255,255,.05),0 14px 40px rgba(0,0,0,.35)}
+          .win.wide{width:300px}
+          .bar{display:flex;justify-content:space-between;align-items:center;padding:9px 18px;font-size:13px;cursor:grab;touch-action:none}
+          .bar>div{display:flex;gap:4px}.bar button{background:rgba(255,255,255,.18);border:0;color:#fff;border-radius:50%;width:30px;height:30px;font-size:14px;padding:0}
+          .body{padding:4px 12px 14px}
+          .calc-d{background:rgba(0,0,0,.3);border-radius:14px;padding:8px 10px;text-align:left;direction:ltr;font-size:22px;min-height:34px;margin-bottom:8px;overflow:hidden}
+          .keys{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;direction:ltr}
+          .keys button{padding:10px 0;border:0;border-radius:14px;background:rgba(255,255,255,.18);color:#fff;font-size:16px}
+          .keys button.op{background:rgba(79,209,197,.85);color:#06201d}
+          textarea{width:100%;height:110px;background:rgba(0,0,0,.28);color:#fff;border:0;border-radius:14px;padding:10px;font:inherit;resize:none;user-select:text}
+          .clock{font-size:34px;text-align:center;direction:ltr;padding:10px 0 2px}.date{text-align:center;font-size:12px;opacity:.85}
+          .br{display:flex;gap:4px;margin-bottom:6px}
+          .br input{flex:1;min-width:0;background:rgba(0,0,0,.28);color:#fff;border:0;border-radius:12px;padding:7px 10px;direction:ltr;user-select:text;font-size:13px}
+          .br button{background:rgba(79,209,197,.85);color:#06201d;border:0;border-radius:12px;padding:0 10px}
+          iframe{width:100%;height:280px;border:0;border-radius:16px;background:#fff}
+          .grid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+          .grid button{background:rgba(255,255,255,.15);border:1px solid rgba(255,255,255,.28);border-radius:18px;color:#fff;padding:8px 2px;display:flex;flex-direction:column;align-items:center;gap:2px;font-size:11px}
+          .grid i{font-style:normal;font-size:22px}
+          #cur{position:fixed;width:28px;height:28px;margin:-14px;border:3px solid #fff;border-radius:50%;background:rgba(79,209,197,.35);pointer-events:none;display:none;z-index:20}
+          #cur.pin{background:#4fd1c5;transform:scale(.7)}
+          #hint{position:fixed;top:6px;left:0;right:0;text-align:center;font-size:11px;opacity:.85;pointer-events:none;text-shadow:0 1px 3px #000;padding:0 10px}
+          #start{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;background:rgba(11,15,20,.9);z-index:30;text-align:center;padding:20px}
+          #start button{background:#4fd1c5;color:#06201d;font-weight:700;font-size:17px;padding:12px 28px;border:0;border-radius:16px}
+          .ar .win{background:linear-gradient(145deg,rgba(28,38,54,.6),rgba(28,38,54,.4))}
+          @media (max-height:500px){.win{width:200px}.win.wide{width:270px}iframe{height:170px}textarea{height:70px}.keys button{padding:6px 0}.calc-d{font-size:18px}.clock{font-size:28px}}
+          </style></head><body>
+          <video id="cam" autoplay playsinline muted></video>
+          <div id="world"></div><canvas id="hc"></canvas><div id="cur"></div><div id="hint"></div>
+          <input id="bgi" type="file" accept="image/*" capture="environment" hidden>
+          <div id="start"><h2 style="margin:0">نظارة AR</h2><p style="max-width:320px;opacity:.85;line-height:1.7;margin:0">اسمح بالكاميرا وحساسات الحركة.</p><button id="go">ابدأ</button></div>
+          <script>
+          const NATIVE=!!(window.Capacitor&&window.Capacitor.getPlatform&&window.Capacitor.getPlatform()==='android');
+          const $=id=>document.getElementById(id),cam=$('cam'),world=$('world'),cur=$('cur'),hint=$('hint'),hc=$('hc'),cx=hc.getContext('2d');
+          const D=Math.PI/180,R0=1.6,wrap=a=>((a+540)%360)-180,PPD=()=>innerWidth/70,clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+          let V={x:0,y:0,z:0},vel={x:0,y:0,z:0},viewYaw=0,viewPitch=0,yawOff=null,sensor=false,gotOri=false,rot=null,lt=0,uid=0,pitchOff=0,gyroOn=true,depthOn=true,resync=false,lastDet=0,ar=false;
+          const wins=[];
+          const dirOf=(y,p)=>({x:Math.sin(y*D)*Math.cos(p*D),y:Math.cos(y*D)*Math.cos(p*D),z:Math.sin(p*D)});
+          function setDir(w,yaw,pitch,d){const q=dirOf(yaw,pitch);w.P={x:(ar?V.x:0)+d*q.x,y:(ar?V.y:0)+d*q.y,z:(ar?V.z:0)+d*q.z}}
+          const dist=w=>ar?Math.hypot(w.P.x-V.x,w.P.y-V.y,w.P.z-V.z):Math.hypot(w.P.x,w.P.y,w.P.z);
+
+          const apps={
+           menu:{t:'القائمة',wide:1,noclose:1,build(b){
+            b.innerHTML='<div class="grid">'+[['calc','🧮','حاسبة'],['notes','📝','ملاحظات'],['clock','🕒','ساعة'],['browser','🌐','متصفح'],['hand','🖐️','يد'],['gyro','🧭','جايرو'],['depth','📏','عمق'],['bg','🖼️','خلفية'],['center','🎯','تجميع']].map(a=>`<button data-a="${a[0]}"><i>${a[1]}</i><span>${a[2]}</span></button>`).join('')+'</div>';
+            b.onclick=e=>{const a=e.target.closest('button');if(a)act(a.dataset.a)}}},
+           calc:{t:'🧮 حاسبة',build(b){
+            b.innerHTML='<div class="calc-d">0</div><div class="keys"></div>';
+            const d=b.querySelector('.calc-d'),k=b.querySelector('.keys');let e='';
+            '7 8 9 / 4 5 6 * 1 2 3 - C 0 = +'.split(' ').forEach(c=>{const x=document.createElement('button');x.textContent=c;if('/*-+='.includes(c))x.className='op';
+             x.onclick=()=>{if(c==='C')e='';else if(c==='='){try{if(/^[0-9+\-*/. ]+$/.test(e))e=String(+Function('return '+e)().toFixed(8))}catch(_){e=''}}else e+=c;d.textContent=e||'0'};k.appendChild(x)})}},
+           notes:{t:'📝 ملاحظات',build(b){b.innerHTML='<textarea placeholder="اكتب هنا..."></textarea>'}},
+           clock:{t:'🕒 الساعة',build(b){b.innerHTML='<div class="clock"></div><div class="date"></div>';const c=b.querySelector('.clock'),d=b.querySelector('.date');
+            const u=()=>{const n=new Date();c.textContent=n.toLocaleTimeString('en-GB');d.textContent=n.toLocaleDateString('ar')};u();setInterval(u,1000)}},
+           browser:{t:'🌐 متصفح',wide:1,build(b){
+            b.innerHTML='<div class="br"><input value="https://ar.m.wikipedia.org"><button>اذهب</button><button>↗</button></div><iframe></iframe>';
+            const i=b.querySelector('input'),f=b.querySelector('iframe'),bs=b.querySelectorAll('button');
+            const go=()=>{let u=i.value.trim();if(!/^https?:\/\//.test(u))u=(/\.\w{2,}/.test(u)&&!u.includes(' '))?'https://'+u:'https://ar.m.wikipedia.org/w/index.php?search='+encodeURIComponent(u);i.value=u;f.src=u};
+            bs[0].onclick=go;bs[1].onclick=()=>window.open(i.value,'_blank');i.onkeydown=e=>{if(e.key==='Enter')go()};go()}}
+          };
+          function act(a){
+            if(a==='hand')toggleHand();else if(a==='gyro'){gyroOn=!gyroOn;if(gyroOn)resync=true;hint.textContent=gyroOn?'🧭 الجايروسكوب يعمل':'🧭 الجايروسكوب متوقف — اسحب الخلفية للنظر حولك'}else if(a==='depth'){depthOn=!depthOn;if(!depthOn){V.x=V.y=V.z=0;vel.x=vel.y=vel.z=0}hint.textContent=depthOn?'📏 تغيّر الحجم مع القرب: يعمل':'📏 تغيّر الحجم مع القرب: متوقف'}else if(a==='bg')$('bgi').click();else if(a==='center')recenter();
+            else if(apps[a])addWin(a,viewYaw+(Math.random()*10-5),viewPitch+(Math.random()*6-3));
+          }
+          function addWin(type,yaw,pitch){
+            const a=apps[type],el=document.createElement('div');el.className='win'+(a.wide?' wide':'');
+            el.innerHTML='<div class="bar"><span>'+a.t+'</span><div><button class="bz" data-z="-1">−</button> <button class="bz" data-z="1">+</button>'+(a.noclose?'':' <button class="bx">✕</button>')+'</div></div><div class="body"></div>';
+            a.build(el.querySelector('.body'));
+            const w={el,zoom:1};el.querySelectorAll('.bz').forEach(b=>b.onclick=()=>{w.zoom=clamp(w.zoom*(b.dataset.z>0?1.2:1/1.2),.5,2.5)});setDir(w,yaw,pitch,R0);wins.push(w);world.appendChild(el);
+            const cb=el.querySelector('.bx');if(cb)cb.onclick=()=>{el.remove();wins.splice(wins.indexOf(w),1)};
+            const bar=el.querySelector('.bar');
+            bar.onpointerdown=ev=>{if(ev.target.closest('button'))return;const r=el.getBoundingClientRect(),ox=r.left+r.width/2-ev.clientX,oy=r.top+r.height/2-ev.clientY;bar.setPointerCapture(ev.pointerId);bar.onpointermove=m=>moveWin(w,m.clientX+ox,m.clientY+oy);bar.onpointerup=()=>{bar.onpointermove=null}};
+            return w;
+          }
+          function moveWin(w,x,y){setDir(w,viewYaw+(x-innerWidth/2)/PPD(),viewPitch-(y-innerHeight/2)/PPD(),dist(w))}
+          function recenter(){const o=[0,-38,38,76,-76,114,-114];wins.forEach((w,i)=>setDir(w,viewYaw+o[i%7],viewPitch,R0))}
+
+          function render(){
+            const p=PPD();
+            wins.forEach(w=>{
+              const rx=w.P.x-V.x,ry=w.P.y-V.y,rz=w.P.z-V.z,d0=Math.hypot(w.P.x,w.P.y,w.P.z),d=Math.max(.15,Math.hypot(rx,ry,rz));
+              const yaw=(ar?Math.atan2(rx,ry):Math.atan2(w.P.x,w.P.y))/D,pitch=(ar?Math.asin(clamp(rz/d,-1,1)):Math.asin(clamp(w.P.z/d0,-1,1)))/D,dx=wrap(yaw-viewYaw),dy=pitch-viewPitch;
+              if(Math.abs(dx)>60||Math.abs(dy)>60){w.el.style.display='none';return}
+              const s=(ar?clamp(R0/d,.3,3):clamp(d0/d,.5,2.2))*w.zoom;
+              w.el.style.display='block';w.el.style.left=(innerWidth/2+dx*p)+'px';w.el.style.top=(innerHeight/2-dy*p)+'px';
+              w.el.style.zIndex=Math.round(1000/d);
+              w.el.style.transform='translate(-50%,-50%) perspective(800px) rotateY('+(-dx*.8)+'deg) scale('+s+')';
+            });
+            requestAnimationFrame(render);
+          }
+          // look-around by dragging background
+          let drag=null;
+          world.addEventListener('pointerdown',e=>{if(e.target===world)drag={x:e.clientX,y:e.clientY}});
+          addEventListener('pointermove',e=>{if(!drag)return;const dx=(e.clientX-drag.x)/PPD(),dy=(e.clientY-drag.y)/PPD();drag={x:e.clientX,y:e.clientY};if(sensor&&gyroOn)yawOff-=dx;else{viewYaw-=dx;viewPitch+=dy}});
+          addEventListener('pointerup',()=>drag=null);
+
+          function onOri(e){
+            if(ar||e.alpha==null)return;gotOri=sensor=true;
+            const a=e.alpha*D,b=(e.beta||0)*D,g=(e.gamma||0)*D,ca=Math.cos(a),sa=Math.sin(a),cb=Math.cos(b),sb=Math.sin(b),cg=Math.cos(g),sg=Math.sin(g);
+            rot=[[ca*cg-sa*sb*sg,-cb*sa,cg*sa*sb+ca*sg],[cg*sa+ca*sb*sg,ca*cb,sa*sg-ca*cg*sb],[-cb*sg,sb,cb*cg]];
+            const yaw=Math.atan2(-rot[0][2],-rot[1][2])/D,pitch=Math.asin(clamp(-rot[2][2],-1,1))/D;
+            if(!gyroOn)return;
+            if(resync||yawOff===null){yawOff=viewYaw-yaw;pitchOff=viewPitch-pitch;resync=false}
+            const dy=wrap(wrap(yaw+yawOff)-viewYaw),dp=pitch+pitchOff-viewPitch,dd=Math.hypot(dy,dp);
+            if(dd<.12)return;
+            const k=clamp(dd/6,.05,.5);viewYaw+=dy*k;viewPitch+=dp*k;
+          }
+          // approximate forward/back movement from accelerometer (no SLAM): leaky integration
+          function onMot(e){
+            if(ar||!rot||!gyroOn||!depthOn)return;const now=performance.now(),dt=lt?Math.min((now-lt)/1000,.05):0;lt=now;if(!dt)return;
+            let a=e.acceleration;
+            if(!a||a.x==null){const g=e.accelerationIncludingGravity;if(!g)return;a={x:g.x-9.81*rot[2][0],y:g.y-9.81*rot[2][1],z:g.z-9.81*rot[2][2]}}
+            const aw=[0,1,2].map(i=>rot[i][0]*a.x+rot[i][1]*a.y+rot[i][2]*a.z);
+            ['x','y','z'].forEach((k,i)=>{const v=Math.abs(aw[i])<.3?0:aw[i];vel[k]=(vel[k]+v*dt)*(v?.94:.75);V[k]=clamp((V[k]+vel[k]*dt*2)*.99,-1.2,1.2)});
+          }
+
+          // ---- hand tracking ----
+          const CON=[[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],[9,13],[13,14],[14,15],[15,16],[13,17],[0,17],[17,18],[18,19],[19,20]];
+          const CDN='https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14',MODEL='https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
+          let hl=null,handOn=false,pin=false,dragW=null,lastV=-1,pf=0,dragOff={x:0,y:0},fbusy=false;const hp={x:0,y:0};
+          async function loadHL(){
+            const t=async(base,ext,model)=>{const m=await import(base+'/vision_bundle'+ext),fs=await m.FilesetResolver.forVisionTasks(base+'/wasm');
+              const r=await fetch(model);if(!r.ok)throw new Error('model '+r.status);const buf=new Uint8Array(await r.arrayBuffer());
+              return m.HandLandmarker.createFromOptions(fs,{baseOptions:{modelAssetBuffer:buf,delegate:'CPU'},runningMode:'VIDEO',numHands:1})};
+            try{return await t('./mp','.js','./mp/hand_landmarker.task')}catch(e1){
+              try{return await t(CDN,'.mjs',MODEL)}catch(e2){throw new Error('local: '+e1.message+' | net: '+e2.message)}}
+          }
+          function handLoop(){
+            if(!handOn)return;
+            try{
+              const nw=performance.now();if(cam.readyState>=2&&cam.videoWidth&&cam.currentTime!==lastV&&nw-lastDet>45){lastV=cam.currentTime;lastDet=nw;
+                const r=hl.detectForVideo(cam,performance.now()),L=r.landmarks&&r.landmarks[0];
+                if(L)useHand(L,cam.videoWidth,cam.videoHeight);else{cur.style.display='none';cx.clearRect(0,0,hc.width,hc.height);endPinch()}}
+            }catch(e){hint.textContent='خطأ اليد: '+String(e.message||e).slice(0,120)}
+            requestAnimationFrame(handLoop);
+          }
+          function useHand(L,vw,vh){
+            const W=innerWidth,H=innerHeight,s=Math.max(W/vw,H/vh);
+            const P=t=>({x:t.x*vw*s-(vw*s-W)/2,y:t.y*vh*s-(vh*s-H)/2}),pts=L.map(P);
+            cx.clearRect(0,0,W,H);cx.strokeStyle='rgba(255,255,255,.55)';cx.fillStyle='rgba(255,255,255,.8)';cx.lineWidth=1.5;cx.lineCap='round';
+            cx.beginPath();CON.forEach(([a,b])=>{cx.moveTo(pts[a].x,pts[a].y);cx.lineTo(pts[b].x,pts[b].y)});cx.stroke();
+            pts.forEach(q=>{cx.beginPath();cx.arc(q.x,q.y,2.5,0,6.3);cx.fill()});
+            const mx=(pts[4].x+pts[8].x)/2,my=(pts[4].y+pts[8].y)/2;hp.x+=(mx-hp.x)*.5;hp.y+=(my-hp.y)*.5;
+            cur.style.display='block';cur.style.left=hp.x+'px';cur.style.top=hp.y+'px';
+            const d=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y),q=d(L[4],L[8])/(d(L[0],L[9])||1);
+            if(!pin){if(q<.13){if(++pf>=2){pin=true;pf=0;startPinch()}}else pf=0}else if(q>.24)endPinch();
+            cur.classList.toggle('pin',pin);
+            if(pin&&dragW)moveWin(dragW,hp.x+dragOff.x,hp.y+dragOff.y);
+          }
+          function startPinch(){
+            const el=document.elementFromPoint(hp.x,hp.y);if(!el)return;
+            if(el.closest('.bar')&&!el.closest('button')){const w=el.closest('.win');dragW=wins.find(q=>q.el===w);const r=w.getBoundingClientRect();dragOff={x:r.left+r.width/2-hp.x,y:r.top+r.height/2-hp.y}}
+            else{const c=el.closest('button,input,textarea');if(c){c.click();if(c.focus)c.focus()}}
+          }
+          function endPinch(){pin=false;dragW=null;cur.classList.remove('pin')}
+          async function toggleHand(){
+            if(handOn){handOn=false;if(window.ARBridge)ARBridge.hand(false);cur.style.display='none';cx.clearRect(0,0,hc.width,hc.height);hint.textContent='تم إيقاف التحكم باليد';return}
+            if(!ar&&!cam.srcObject){hint.textContent='التحكم باليد يحتاج الكاميرا';return}
+            hint.textContent='جارٍ تحميل نموذج اليد...';
+            try{hl=hl||await loadHL();handOn=true;if(window.ARBridge)ARBridge.hand(true);hint.textContent='🖐️ حرّك السبابة • اقرص السبابة مع الإبهام للنقر أو السحب';if(!ar)handLoop()}
+            catch(e){hint.textContent='تعذّر تحميل نموذج اليد: '+String(e.message||e).slice(0,160)}
+          }
+          window.arPose=(tx,ty,tz,fx,fy,fz,rx,ry,rz)=>{
+            if(ar&&!gyroOn)return;
+            V.x=tx;V.y=-tz;V.z=ty;
+            viewYaw=Math.atan2(fx,-fz)/D;viewPitch=Math.asin(clamp(fy,-1,1))/D;
+            world.style.transform='rotate('+Math.asin(clamp(ry,-1,1))+'rad)';
+            if(!ar){ar=true;
+              wins.forEach(w=>{const d=Math.hypot(w.P.x,w.P.y,w.P.z),y=Math.atan2(w.P.x,w.P.y)/D,p=Math.asin(clamp(w.P.z/d,-1,1))/D;setDir(w,y+viewYaw,p,d)});
+              document.documentElement.style.background=document.body.style.background='transparent';cam.style.display='none';document.body.classList.add('ar');
+              hint.textContent='✅ ARCore يتتبع الغرفة — تحرّك بحرية';}
+          };
+          const fc=document.createElement('canvas'),fcx=fc.getContext('2d'),fimg=new Image();
+          window.arFrame=(src,r180)=>{
+            if(!handOn||!hl||fbusy)return;fbusy=true;
+            fimg.onload=()=>{try{
+              fc.width=fimg.width;fc.height=fimg.height;
+              if(r180)fcx.setTransform(-1,0,0,-1,fc.width,fc.height);else fcx.setTransform(1,0,0,1,0,0);
+              fcx.drawImage(fimg,0,0);
+              const r=hl.detectForVideo(fc,performance.now()),L=r.landmarks&&r.landmarks[0];
+              if(L)useHand(L,fc.width,fc.height);else{cur.style.display='none';cx.clearRect(0,0,hc.width,hc.height);endPinch()}
+            }catch(e){hint.textContent='خطأ اليد: '+String(e.message||e).slice(0,120)}fbusy=false};
+            fimg.onerror=()=>{fbusy=false};
+            fimg.src=src;
+          };
+          function fit(){hc.width=innerWidth;hc.height=innerHeight}fit();addEventListener('resize',fit);
+          $('bgi').onchange=()=>{const f=$('bgi').files[0];if(!f)return;cam.srcObject=null;cam.poster=URL.createObjectURL(f)};
+
+          $('go').onclick=async()=>{
+            try{if(typeof DeviceOrientationEvent!=='undefined'&&DeviceOrientationEvent.requestPermission)await DeviceOrientationEvent.requestPermission()}catch(_){}
+            addEventListener('deviceorientation',onOri);addEventListener('devicemotion',onMot);
+            setTimeout(()=>{if(ar)return;hint.textContent=gotOri?'✅ الجيروسكوب يعمل':'❌ لا توجد حساسات حركة — اسحب الشاشة للنظر'},2500);
+            if(NATIVE){setTimeout(()=>{if(!ar)hint.textContent='ARCore لم يبدأ — تحقق من دعم هاتفك لـ ARCore وإذن الكاميرا'},5000)}else try{let s;try{s=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'}},audio:false})}catch(e){s=await navigator.mediaDevices.getUserMedia({video:true,audio:false})}cam.srcObject=s}
+            catch(_){hint.textContent='تعذّر فتح الكاميرا'}
+            $('start').remove();
+            addWin('browser',0,2);addWin('clock',-38,6);addWin('notes',38,0);addWin('calc',76,0);addWin('menu',0,-26);
+          };
+          render();
+          </script></body></html>
+          HTML_EOF
+          npm init -y
+          npm install @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6 @mediapipe/tasks-vision@0.10.14
+          mkdir -p www/mp
+          cp node_modules/@mediapipe/tasks-vision/vision_bundle.mjs www/mp/vision_bundle.js
+          cp -r node_modules/@mediapipe/tasks-vision/wasm www/mp/wasm
+          curl -fsSL -o www/mp/hand_landmarker.task https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task || true
+          echo '{"appId":"com.arglasses.arcore","appName":"AR Glasses ARCore","webDir":"www","server":{"androidScheme":"https"}}' > capacitor.config.json
+          npx cap add android
+          sed -i 's#<application#<uses-permission android:name="android.permission.CAMERA" />\n    <uses-feature android:name="android.hardware.camera.ar" android:required="false" />\n    <application#' android/app/src/main/AndroidManifest.xml
+          sed -i 's#</application>#<meta-data android:name="com.google.ar.core" android:value="optional" />\n    </application>#' android/app/src/main/AndroidManifest.xml
+          sed -i 's#android:name=".MainActivity"#android:name=".MainActivity" android:screenOrientation="sensorLandscape"#' android/app/src/main/AndroidManifest.xml
+          sed -i 's#</style>#<item name="android:windowFullscreen">true</item><item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item></style>#' android/app/src/main/res/values/styles.xml
+          sed -i 's/minSdkVersion = [0-9]*/minSdkVersion = 24/' android/variables.gradle
+          sed -i '0,/dependencies {/s//dependencies {\n    implementation "com.google.ar:core:1.44.0"/' android/app/build.gradle
+          cat > android/app/src/main/java/com/arglasses/arcore/MainActivity.java <<'JAVA_EOF'
+          package com.arglasses.arcore;
+
+          import android.Manifest;
+          import android.graphics.ImageFormat;
+          import android.graphics.Rect;
+          import android.graphics.YuvImage;
+          import android.media.Image;
+          import android.util.Base64;
+          import android.view.Surface;
+          import android.webkit.JavascriptInterface;
+          import java.io.ByteArrayOutputStream;
+          import android.content.pm.PackageManager;
+          import android.graphics.Color;
+          import android.opengl.GLES11Ext;
+          import android.opengl.GLES20;
+          import android.opengl.GLSurfaceView;
+          import android.os.Bundle;
+          import android.view.View;
+          import android.view.WindowManager;
+          import android.webkit.WebView;
+          import android.widget.FrameLayout;
+          import android.widget.Toast;
+          import com.getcapacitor.BridgeActivity;
+          import com.google.ar.core.ArCoreApk;
+          import com.google.ar.core.Camera;
+          import com.google.ar.core.Config;
+          import com.google.ar.core.Coordinates2d;
+          import com.google.ar.core.Frame;
+          import com.google.ar.core.Pose;
+          import com.google.ar.core.Session;
+          import com.google.ar.core.TrackingState;
+          import java.nio.ByteBuffer;
+          import java.nio.ByteOrder;
+          import java.nio.FloatBuffer;
+          import java.util.Locale;
+          import javax.microedition.khronos.egl.EGLConfig;
+          import javax.microedition.khronos.opengles.GL10;
+
+          public class MainActivity extends BridgeActivity implements GLSurfaceView.Renderer {
+            private static final int OES = GLES11Ext.GL_TEXTURE_EXTERNAL_OES;
+            private Session session;
+            private GLSurfaceView gl;
+            private boolean installRequested = false, viewportChanged = false;
+            private int vw, vh, tex, prog, aPos, aTex;
+            private FloatBuffer quad, uv;
+            private volatile boolean wantImg = false;
+            private long lastImg = 0;
+
+            private static FloatBuffer fb(float[] a) {
+              FloatBuffer b = ByteBuffer.allocateDirect(a.length * 4).order(ByteOrder.nativeOrder()).asFloatBuffer();
+              b.put(a); b.position(0); return b;
+            }
+
+            @Override
+            public void onCreate(Bundle s) {
+              super.onCreate(s);
+              getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+              quad = fb(new float[]{-1, -1, -1, 1, 1, -1, 1, 1});
+              uv = fb(new float[]{0, 1, 0, 0, 1, 1, 1, 0});
+              gl = new GLSurfaceView(this);
+              gl.setPreserveEGLContextOnPause(true);
+              gl.setEGLContextClientVersion(2);
+              gl.setEGLConfigChooser(8, 8, 8, 8, 16, 0);
+              gl.setRenderer(this);
+              gl.setRenderMode(GLSurfaceView.RENDERMODE_CONTINUOUSLY);
+              FrameLayout root = findViewById(android.R.id.content);
+              root.addView(gl, 0, new FrameLayout.LayoutParams(-1, -1));
+              getBridge().getWebView().setBackgroundColor(Color.TRANSPARENT);
+              getBridge().getWebView().addJavascriptInterface(new Object() {
+                @JavascriptInterface public void hand(boolean on) { wantImg = on; }
+              }, "ARBridge");
+            }
+
+            private void startAr() {
+              if (session == null) {
+                try {
+                  ArCoreApk.InstallStatus st = ArCoreApk.getInstance().requestInstall(this, !installRequested);
+                  if (st == ArCoreApk.InstallStatus.INSTALL_REQUESTED) { installRequested = true; return; }
+                  if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                    requestPermissions(new String[]{Manifest.permission.CAMERA}, 77); return;
+                  }
+                  session = new Session(this);
+                  Config c = new Config(session);
+                  c.setUpdateMode(Config.UpdateMode.LATEST_CAMERA_IMAGE);
+                  session.configure(c);
+                } catch (Exception e) {
+                  Toast.makeText(this, "ARCore: " + e.getClass().getSimpleName(), Toast.LENGTH_LONG).show();
+                  return;
+                }
+              }
+              try { session.resume(); } catch (Exception e) { session = null; return; }
+              gl.onResume();
+            }
+
+            @Override
+            public void onResume() { super.onResume(); startAr(); }
+
+            @Override
+            public void onPause() {
+              if (gl != null) gl.onPause();
+              if (session != null) session.pause();
+              super.onPause();
+            }
+
+            @Override
+            public void onRequestPermissionsResult(int code, String[] perms, int[] res) {
+              super.onRequestPermissionsResult(code, perms, res);
+              if (code == 77 && res.length > 0 && res[0] == PackageManager.PERMISSION_GRANTED) startAr();
+            }
+
+            @Override
+            public void onWindowFocusChanged(boolean f) {
+              super.onWindowFocusChanged(f);
+              if (f) getWindow().getDecorView().setSystemUiVisibility(
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | View.SYSTEM_UI_FLAG_FULLSCREEN
+                | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+            }
+
+            private void sendImage(Frame fr) {
+              try (Image img = fr.acquireCameraImage()) {
+                int w = img.getWidth(), h = img.getHeight();
+                Image.Plane[] pl = img.getPlanes();
+                ByteBuffer yb = pl[0].getBuffer(), ub = pl[1].getBuffer(), vb = pl[2].getBuffer();
+                int ys = pl[0].getRowStride(), us = pl[1].getRowStride(), up = pl[1].getPixelStride();
+                byte[] nv = new byte[w * h * 3 / 2];
+                int pos = 0;
+                for (int r = 0; r < h; r++) { yb.position(r * ys); yb.get(nv, pos, w); pos += w; }
+                for (int r = 0; r < h / 2; r++)
+                  for (int c = 0; c < w / 2; c++) { int i = r * us + c * up; nv[pos++] = vb.get(i); nv[pos++] = ub.get(i); }
+                ByteArrayOutputStream bo = new ByteArrayOutputStream();
+                new YuvImage(nv, ImageFormat.NV21, w, h, null).compressToJpeg(new Rect(0, 0, w, h), 50, bo);
+                String b64 = Base64.encodeToString(bo.toByteArray(), Base64.NO_WRAP);
+                int rn = getWindowManager().getDefaultDisplay().getRotation();
+                final String js = "window.arFrame&&window.arFrame('data:image/jpeg;base64," + b64 + "'," + (rn == Surface.ROTATION_270 ? 1 : 0) + ")";
+                final WebView wv = getBridge().getWebView();
+                wv.post(() -> wv.evaluateJavascript(js, null));
+              } catch (Exception e) { }
+            }
+
+            private int sh(int type, String src) {
+              int s = GLES20.glCreateShader(type);
+              GLES20.glShaderSource(s, src); GLES20.glCompileShader(s); return s;
+            }
+
+            @Override
+            public void onSurfaceCreated(GL10 g, EGLConfig c) {
+              GLES20.glClearColor(0, 0, 0, 1);
+              int[] t = new int[1];
+              GLES20.glGenTextures(1, t, 0); tex = t[0];
+              GLES20.glBindTexture(OES, tex);
+              GLES20.glTexParameteri(OES, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE);
+              GLES20.glTexParameteri(OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE);
+              GLES20.glTexParameteri(OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR);
+              GLES20.glTexParameteri(OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR);
+              String vs = "attribute vec4 a_Position;attribute vec2 a_TexCoord;varying vec2 v_TexCoord;void main(){gl_Position=a_Position;v_TexCoord=a_TexCoord;}";
+              String fs = "#extension GL_OES_EGL_image_external : require\nprecision mediump float;varying vec2 v_TexCoord;uniform samplerExternalOES sTexture;void main(){gl_FragColor=texture2D(sTexture,v_TexCoord);}";
+              prog = GLES20.glCreateProgram();
+              GLES20.glAttachShader(prog, sh(GLES20.GL_VERTEX_SHADER, vs));
+              GLES20.glAttachShader(prog, sh(GLES20.GL_FRAGMENT_SHADER, fs));
+              GLES20.glLinkProgram(prog);
+              aPos = GLES20.glGetAttribLocation(prog, "a_Position");
+              aTex = GLES20.glGetAttribLocation(prog, "a_TexCoord");
+            }
+
+            @Override
+            public void onSurfaceChanged(GL10 g, int w, int h) {
+              GLES20.glViewport(0, 0, w, h); vw = w; vh = h; viewportChanged = true;
+            }
+
+            @Override
+            public void onDrawFrame(GL10 g) {
+              GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT | GLES20.GL_DEPTH_BUFFER_BIT);
+              Session s = session;
+              if (s == null) return;
+              try {
+                if (viewportChanged) {
+                  s.setDisplayGeometry(getWindowManager().getDefaultDisplay().getRotation(), vw, vh);
+                  viewportChanged = false;
+                }
+                s.setCameraTextureName(tex);
+                Frame fr = s.update();
+                if (fr.hasDisplayGeometryChanged())
+                  fr.transformCoordinates2d(Coordinates2d.OPENGL_NORMALIZED_DEVICE_COORDINATES, quad, Coordinates2d.TEXTURE_NORMALIZED, uv);
+                if (fr.getTimestamp() != 0) {
+                  GLES20.glDisable(GLES20.GL_DEPTH_TEST);
+                  GLES20.glDepthMask(false);
+                  GLES20.glBindTexture(OES, tex);
+                  GLES20.glUseProgram(prog);
+                  GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 0, quad);
+                  GLES20.glVertexAttribPointer(aTex, 2, GLES20.GL_FLOAT, false, 0, uv);
+                  GLES20.glEnableVertexAttribArray(aPos);
+                  GLES20.glEnableVertexAttribArray(aTex);
+                  GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
+                  GLES20.glDisableVertexAttribArray(aPos);
+                  GLES20.glDisableVertexAttribArray(aTex);
+                  GLES20.glDepthMask(true);
+                }
+                Camera cam = fr.getCamera();
+                long nowT = System.currentTimeMillis();
+                if (wantImg && nowT - lastImg > 80) { lastImg = nowT; sendImage(fr); }
+                if (cam.getTrackingState() == TrackingState.TRACKING) {
+                  Pose p = cam.getDisplayOrientedPose();
+                  float[] t = p.getTranslation();
+                  float[] f3 = p.rotateVector(new float[]{0, 0, -1});
+                  float[] r3 = p.rotateVector(new float[]{1, 0, 0});
+                  final String js = String.format(Locale.US, "window.arPose&&window.arPose(%f,%f,%f,%f,%f,%f,%f,%f,%f)",
+                    t[0], t[1], t[2], f3[0], f3[1], f3[2], r3[0], r3[1], r3[2]);
+                  final WebView w = getBridge().getWebView();
+                  w.post(() -> w.evaluateJavascript(js, null));
+                }
+              } catch (Throwable e) { }
+            }
+          }
+          JAVA_EOF
+          npx cap sync android
+      - name: Build
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ar-glasses-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
